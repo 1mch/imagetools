@@ -22,7 +22,7 @@ class MeasurementHandle(QGraphicsEllipseItem):
         self.setFlag(QGraphicsItem.ItemIsMovable)
         self.setFlag(QGraphicsItem.ItemSendsGeometryChanges)
         self.setZValue(10)
-        self.hide() # Hidden by default, shown when selected
+        self.hide()
 
     def itemChange(self, change, value):
         if change == QGraphicsItem.ItemPositionChange and self.parent_measurement:
@@ -45,7 +45,6 @@ class MeasurementItem:
         pen.setCosmetic(True)
         self.line.setPen(pen)
         
-        # Metadata for identification
         self.line.setData(0, "measurement")
         self.line.setData(1, self)
         
@@ -97,7 +96,7 @@ class MeasurementItem:
         dist_px = math.sqrt((p1.x() - p2.x())**2 + (p1.y() - p2.y())**2)
         
         if self.is_scale:
-            self.text.setPlainText(f"SCALE REF: {self.unit_name}")
+            self.text.setPlainText(f"REF")
         elif self.pixel_scale:
             real_dist = dist_px / self.pixel_scale
             self.text.setPlainText(f"{real_dist:.2f} {self.unit_name}")
@@ -116,7 +115,6 @@ class MeasurementItem:
 
 class MeasurementCanvas(QGraphicsView):
     scale_defined = Signal(float)
-    measurement_made = Signal(float)
 
     def __init__(self):
         super().__init__()
@@ -124,7 +122,7 @@ class MeasurementCanvas(QGraphicsView):
         self.setScene(self.scene)
         
         self.image_item = None
-        self.mode = "NONE"
+        self.mode = "SELECT"
         self.pixel_scale = None
         self.unit_name = "units"
         
@@ -139,20 +137,16 @@ class MeasurementCanvas(QGraphicsView):
         self.setRenderHint(QPainter.Antialiasing)
         self.setTransformationAnchor(QGraphicsView.AnchorUnderMouse)
         self.setResizeAnchor(QGraphicsView.AnchorUnderMouse)
-        self.setDragMode(QGraphicsView.NoDrag)
         
-        # Focus policy is needed to receive key events
         self.setFocusPolicy(Qt.StrongFocus)
 
     def set_image(self, file_path):
         pixmap = QPixmap(file_path)
-        if pixmap.isNull():
-            return False
+        if pixmap.isNull(): return False
         
         self.clear_measurements()
-        if self.scale_item:
-            self.scale_item.remove()
-            self.scale_item = None
+        if self.scale_item: self.scale_item.remove()
+        self.scale_item = None
             
         self.scene.clear()
         self.image_item = QGraphicsPixmapItem(pixmap)
@@ -165,40 +159,49 @@ class MeasurementCanvas(QGraphicsView):
 
     def set_mode(self, mode):
         self.mode = mode
-        if mode == "NONE":
+        if mode == "MOVE":
             self.setDragMode(QGraphicsView.ScrollHandDrag)
         else:
             self.setDragMode(QGraphicsView.NoDrag)
+            
+        # Update cursor based on mode
+        if mode == "SELECT":
+            self.setCursor(Qt.ArrowCursor)
+        elif mode in ["SET_SCALE", "MEASURE"]:
+            self.setCursor(Qt.CrossCursor)
 
     def wheelEvent(self, event):
         zoom_in_factor = 1.25
         zoom_out_factor = 1 / zoom_in_factor
-        if event.angleDelta().y() > 0:
-            self.scale(zoom_in_factor, zoom_in_factor)
-        else:
-            self.scale(zoom_out_factor, zoom_out_factor)
+        if event.angleDelta().y() > 0: self.scale(zoom_in_factor, zoom_in_factor)
+        else: self.scale(zoom_out_factor, zoom_out_factor)
 
     def mousePressEvent(self, event):
         item = self.itemAt(event.pos())
         
-        # Clear previous selection
-        if self.selected_measurement:
-            self.selected_measurement.set_selected(False)
-            self.selected_measurement = None
-
-        if isinstance(item, MeasurementHandle):
-            # Handle selection of the parent measurement when clicking a handle
-            self.selected_measurement = item.parent_measurement
-            self.selected_measurement.set_selected(True)
+        # Panning with middle mouse or right mouse is always nice
+        if event.button() in [Qt.MiddleButton, Qt.RightButton]:
+            self.setDragMode(QGraphicsView.ScrollHandDrag)
             super().mousePressEvent(event)
             return
 
-        if isinstance(item, QGraphicsLineItem) and item.data(0) == "measurement":
-            self.selected_measurement = item.data(1)
-            self.selected_measurement.set_selected(True)
-            super().mousePressEvent(event)
-            return
+        # Handle Selection
+        if self.mode == "SELECT" or isinstance(item, MeasurementHandle) or (isinstance(item, QGraphicsLineItem) and item.data(0) == "measurement"):
+            if self.selected_measurement:
+                self.selected_measurement.set_selected(False)
+                self.selected_measurement = None
 
+            if isinstance(item, MeasurementHandle):
+                self.selected_measurement = item.parent_measurement
+            elif isinstance(item, QGraphicsLineItem) and item.data(0) == "measurement":
+                self.selected_measurement = item.data(1)
+
+            if self.selected_measurement:
+                self.selected_measurement.set_selected(True)
+                super().mousePressEvent(event)
+                return
+
+        # Handle Drawing
         if self.mode in ["SET_SCALE", "MEASURE"] and event.button() == Qt.LeftButton:
             self.start_point = self.mapToScene(event.pos())
             color = QColor(0, 255, 0) if self.mode == "SET_SCALE" else QColor(255, 165, 0)
@@ -238,7 +241,6 @@ class MeasurementCanvas(QGraphicsView):
             if dist_px > 5:
                 if self.mode == "SET_SCALE":
                     self.scale_defined.emit(dist_px)
-                    # We store the reference line as a special item
                     if self.scale_item: self.scale_item.remove()
                     self.scale_item = MeasurementItem(self.scene, self.start_point, end_point, None, "REF", QColor(0, 255, 0), is_scale=True)
                 elif self.mode == "MEASURE":
@@ -250,15 +252,24 @@ class MeasurementCanvas(QGraphicsView):
             self.temp_line = None
             self.temp_text = None
             self.start_point = None
+            
+        if event.button() in [Qt.MiddleButton, Qt.RightButton]:
+            if self.mode != "MOVE":
+                self.setDragMode(QGraphicsView.NoDrag)
+                
         super().mouseReleaseEvent(event)
 
     def keyPressEvent(self, event: QKeyEvent):
-        if event.key() == Qt.Key_Delete and self.selected_measurement:
+        if event.key() == Qt.Key_Delete:
+            self.delete_selected()
+        super().keyPressEvent(event)
+
+    def delete_selected(self):
+        if self.selected_measurement:
             self.selected_measurement.remove()
             if self.selected_measurement in self.measurements:
                 self.measurements.remove(self.selected_measurement)
             self.selected_measurement = None
-        super().keyPressEvent(event)
 
     def clear_measurements(self):
         for m in self.measurements:
@@ -269,9 +280,7 @@ class MeasurementCanvas(QGraphicsView):
         self.pixel_scale = px_dist / real_dist
         self.unit_name = units
         if self.scale_item:
-            self.scale_item.unit_name = f"{real_dist} {units}"
             self.scale_item.update_measurement()
-            
         for m in self.measurements:
             m.pixel_scale = self.pixel_scale
             m.unit_name = self.unit_name
